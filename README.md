@@ -1,68 +1,75 @@
 # FreeHand
 
-FreeHand is a full-stack assistant starter based on the provided master prompt. This initial increment implements a responsive chat shell, a provider-compatible streaming API, and a PostgreSQL/Prisma schema foundation.
-
-## What works in this increment
-
-- React 18, TypeScript, Vite, Tailwind CSS, Zustand, and TanStack Query.
-- Fastify API with Zod request validation, health check, and server-sent chat events.
-- OpenAI-compatible streaming endpoint configuration, including local Ollama.
-- PostgreSQL + pgvector and Redis local services via Docker Compose.
-- Dark/light theme toggle, new chat, basic chat search, stop generation, and stream error display.
-
-Chat history is currently held in browser memory and is not durable. Authentication, database-backed sessions, uploads, rate limits, additional model-provider adapters, and the other feature groups in the source prompt are not implemented yet. Do not deploy this starter as a production service.
+FreeHand is a Vite/React assistant with a Fastify API, PostgreSQL persistence, user sessions, workspaces, saved conversations, and an admin console. It supports browser speech input, local screen preview, streamed OpenAI-compatible chat, and a confirmation step for prompts that appear to request sensitive actions.
 
 ## Requirements
 
-- Node.js 20.19 or newer
-- npm
-- Docker Desktop (optional; required only when running PostgreSQL/Redis)
-- A running OpenAI-compatible model endpoint, such as Ollama, or another configured endpoint
+- Node.js 20.19 or newer and npm
+- PostgreSQL
+- An OpenAI-compatible model endpoint for AI chat
+- SMTP credentials for password-reset email
 
-## Run locally
+## Local setup
 
-1. Copy `.env.example` to `.env` and adjust the model settings if needed.
-2. For local inference, start Ollama and pull a model, for example `ollama pull llama3.1`.
-3. From this folder, install dependencies and start both apps:
+1. Copy `.env.example` to `.env` and set `DATABASE_URL` to your PostgreSQL connection string.
+2. Set `LLM_BASE_URL`, `LLM_MODEL`, and optionally `LLM_API_KEY` for your model provider. The API key must remain server-side.
+3. Install dependencies and apply the database migration:
 
    ```powershell
    npm install
+   npm run db:deploy --workspace @freehand/api
+   ```
+
+4. Create the initial Super Admin using a trusted local environment:
+
+   ```powershell
+   npm run admin:provision --workspace @freehand/api
+   ```
+
+   Set `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` in the local environment first. The provisioning command is CLI-only and refuses to create another Super Admin.
+
+5. Start the API and web app:
+
+   ```powershell
    npm run dev
    ```
 
-4. Open <http://localhost:5173>. The API health check is at <http://localhost:3001/api/health>.
+   Open <http://localhost:5173>. Local Vite requests to `/api/*` are proxied to the API on port 3001.
 
-To start the local data services, run `docker compose up -d`. The current chat route does not require those services; database persistence is a next implementation step.
+The app supports account registration and creates a personal workspace for each new user. Set `ALLOW_SIGNUP=false` to disable new registrations. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, and `APP_BASE_URL` to enable password reset. The browser screen preview remains in the tab and is not uploaded; browser speech recognition may use browser-managed speech services.
 
-After the database is running and `.env` has a valid `DATABASE_URL`, generate the Prisma client and create the initial schema:
+## Deploy with Vercel
 
-```powershell
-npm run db:generate --workspace @freehand/api
-npm run db:migrate --workspace @freehand/api
-```
+1. Import the GitHub repository into Vercel and keep the project root at the repository root.
+2. Keep the build/install settings in `vercel.json`. A single Node.js function routes `/api/*` requests to the Fastify backend; Vite serves the frontend.
+3. Add these server-side environment variables in Vercel:
+   - `DATABASE_URL`: hosted PostgreSQL connection string.
+   - `LLM_BASE_URL` and `LLM_MODEL`: a publicly reachable OpenAI-compatible provider and model.
+   - `LLM_API_KEY`: if required by the provider.
+   - SMTP variables and `APP_BASE_URL`: required for password-reset email.
+   - `WEB_ORIGIN`: the deployed web origin if it differs from the API host.
+   - `ALLOW_SIGNUP`: set to `false` if public registration is not wanted.
+4. Before using the deployment, apply migrations using the production `DATABASE_URL` from a trusted environment:
 
-To use another OpenAI-compatible endpoint, set `LLM_BASE_URL`, `LLM_MODEL`, and (if required) `LLM_API_KEY` in `.env`. Never commit `.env` or put provider credentials in frontend variables.
+   ```powershell
+   npm run db:deploy --workspace @freehand/api
+   ```
 
-## Deploy on Vercel
+5. Provision the first Super Admin once from a trusted environment with the production database connection and temporary `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD` values:
 
-1. In Vercel, import `PRakesh2509/Freehand` from GitHub and leave the project root directory set to the repository root.
-2. Keep the build settings from `vercel.json`; it builds the Vite app and deploys the `/api/health` and `/api/chat` serverless functions.
-3. Add these environment variables in the Vercel project settings for each environment you deploy:
-   - `LLM_BASE_URL`: a publicly reachable OpenAI-compatible API base URL, such as `https://provider.example/v1` (do not include `/chat/completions`).
-   - `LLM_MODEL`: the model name accepted by that endpoint.
-   - `LLM_API_KEY`: the provider key, if required. Store it only as a Vercel environment variable, never as a `VITE_` variable.
-4. Deploy, then check `https://<your-deployment-domain>/api/health`.
+   ```powershell
+   npm run admin:provision --workspace @freehand/api
+   ```
 
-The local Ollama URL in `.env.example` is not reachable from Vercel. Use a hosted model endpoint or expose a secured, publicly reachable endpoint. Chat history remains in browser memory and is not persisted.
+   Do not add the bootstrap password to frontend variables or source control. Remove temporary bootstrap credentials from deployment settings after provisioning.
+6. Deploy, then verify `/api/health` (liveness), `/api/ready` (database readiness), sign-in, and a real chat request. The health endpoint reports whether a model is configured; it does not prove that the provider credentials or model are working.
 
-## Quality checks
+Vercel environment variables and database migrations must be configured/applied before database-backed routes can work. A working chat additionally requires valid provider settings; password recovery requires working SMTP.
+
+## Validation
 
 ```powershell
 npm run typecheck
-npm run build
 npm test
+npm run build
 ```
-
-## Planned implementation order
-
-The source master prompt is a broad product specification, not a single small feature. Continue its recommended sequence: durable auth/chat persistence and provider adapters; history/search/settings; files and tools; memory and projects; then voice/research/agents, billing, operations, and deployment hardening. Keep each increment independently testable and deployable.

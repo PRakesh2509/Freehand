@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
@@ -23,11 +23,10 @@ import {
   Sun,
   X
 } from "lucide-react";
-import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
-import { create } from "zustand";
+import { FormEvent, KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { apiRequest, type AdminOverview, type AdminUser, type AuditEvent, type Conversation, type Message, type User, type Workspace } from "./api";
 
-type Message = { id: string; role: "user" | "assistant"; content: string };
-type Chat = { id: string; title: string; messages: Message[] };
+type Chat = Conversation;
 type SpeechRecognitionLike = {
   continuous: boolean;
   interimResults: boolean;
@@ -48,48 +47,6 @@ declare global {
     webkitSpeechRecognition?: new () => SpeechRecognitionLike;
   }
 }
-type ChatState = {
-  chats: Chat[];
-  activeChatId: string;
-  addMessage: (message: Message) => void;
-  createChat: () => void;
-  setAssistantText: (id: string, content: string) => void;
-};
-
-const createEmptyChat = (): Chat => ({ id: crypto.randomUUID(), title: "New chat", messages: [] });
-
-const useChatStore = create<ChatState>((set) => {
-  const initialChat = createEmptyChat();
-  return {
-    chats: [initialChat],
-    activeChatId: initialChat.id,
-    addMessage: (message) =>
-      set((state) => ({
-        chats: state.chats.map((chat) => {
-          if (chat.id !== state.activeChatId) return chat;
-          const messages = [...chat.messages, message];
-          const title = chat.title === "New chat" && message.role === "user"
-            ? message.content.slice(0, 38)
-            : chat.title;
-          return { ...chat, title, messages };
-        })
-      })),
-    createChat: () => {
-      const chat = createEmptyChat();
-      set((state) => ({ chats: [chat, ...state.chats], activeChatId: chat.id }));
-    },
-    setAssistantText: (id, content) =>
-      set((state) => ({
-        chats: state.chats.map((chat) => ({
-          ...chat,
-          messages: chat.messages.map((message) =>
-            message.id === id ? { ...message, content } : message
-          )
-        }))
-      }))
-  };
-});
-
 type StreamEvent = { event: string; data: Record<string, unknown> };
 
 async function* readEvents(response: Response): AsyncGenerator<StreamEvent> {
@@ -129,13 +86,196 @@ function needsActionReview(content: string): boolean {
   return /\b(permanently\s+delete|delete\s+(?:all|the|my|this)|send\s+(?:the|this|that|an?|my)\s+(?:email|message|file)|publish|post\s+(?:this|that|it)|transfer\s+(?:money|funds)|purchase|buy\s+(?:this|that|it)|share\s+(?:the|this|that)\s+(?:file|document|data))\b/i.test(content);
 }
 
+function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
+  const queryClient = useQueryClient();
+  const resetToken = new URLSearchParams(window.location.search).get("token");
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(resetToken ? "reset" : "login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      if (mode === "login" || mode === "register") {
+        await apiRequest<{ user: User }>(`/api/auth/${mode}`, {
+          method: "POST",
+          body: JSON.stringify({ email, password })
+        });
+        await queryClient.invalidateQueries({ queryKey: ["auth"] });
+        onAuthenticated();
+      } else if (mode === "forgot") {
+        const result = await apiRequest<{ message: string }>("/api/auth/password-reset", {
+          method: "POST",
+          body: JSON.stringify({ email })
+        });
+        setNotice(result.message);
+      } else {
+        await apiRequest<{ ok: boolean }>("/api/auth/password-reset/confirm", {
+          method: "POST",
+          body: JSON.stringify({ token: resetToken, password })
+        });
+        window.history.replaceState({}, "", window.location.pathname);
+        setMode("login");
+        setPassword("");
+        setNotice("Password updated. Sign in with your new password.");
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The request could not be completed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const heading = mode === "register" ? "Create your account"
+    : mode === "forgot" ? "Reset your password"
+      : mode === "reset" ? "Choose a new password"
+        : "Welcome back";
+
+  return (
+    <main className="auth-page">
+      <form className="auth-card" onSubmit={(event) => void submit(event)}>
+        <div className="brand-mark auth-mark"><Sparkles size={18} /></div>
+        <p className="eyebrow">YOUR AI WORKSPACE</p>
+        <h1>{heading}</h1>
+        <p className="auth-subtitle">Sign in to access your saved chats and workspaces.</p>
+        {mode !== "reset" && (
+          <label>Email address
+            <input type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+        )}
+        {mode !== "forgot" && (
+          <label>{mode === "reset" ? "New password" : "Password"}
+            <input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={mode === "login" ? 1 : 12} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
+          </label>
+        )}
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        {notice && <p className="auth-notice" role="status">{notice}</p>}
+        <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Please wait…" : mode === "register" ? "Create account" : mode === "forgot" ? "Send reset link" : mode === "reset" ? "Update password" : "Sign in"}</button>
+        <div className="auth-links">
+          {mode === "login" && <><button type="button" onClick={() => setMode("forgot")}>Forgot password?</button><button type="button" onClick={() => setMode("register")}>Create account</button></>}
+          {mode === "register" && <button type="button" onClick={() => setMode("login")}>Already have an account? Sign in</button>}
+          {mode === "forgot" && <button type="button" onClick={() => setMode("login")}>Back to sign in</button>}
+          {mode === "reset" && <button type="button" onClick={() => { window.history.replaceState({}, "", window.location.pathname); setMode("login"); }}>Back to sign in</button>}
+        </div>
+      </form>
+    </main>
+  );
+}
+
+function AdminDashboard({ user, onClose }: { user: User; onClose: () => void }) {
+  const client = useQueryClient();
+  const [search, setSearch] = useState("");
+  const overview = useQuery({
+    queryKey: ["admin-overview"],
+    queryFn: () => apiRequest<AdminOverview>("/api/admin/overview")
+  });
+  const users = useQuery({
+    queryKey: ["admin-users", search],
+    queryFn: () => apiRequest<{ users: AdminUser[]; total: number }>(`/api/admin/users?q=${encodeURIComponent(search)}`)
+  });
+  const audit = useQuery({
+    queryKey: ["admin-audit"],
+    queryFn: () => apiRequest<{ events: AuditEvent[] }>("/api/admin/audit"),
+    enabled: user.role === "SUPER_ADMIN"
+  });
+  const updateUser = async (target: AdminUser, update: { role?: "ADMIN" | "USER"; isActive?: boolean }) => {
+    try {
+      await apiRequest(`/api/admin/users/${target.id}`, { method: "PATCH", body: JSON.stringify(update) });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["admin-users"] }),
+        client.invalidateQueries({ queryKey: ["admin-overview"] }),
+        client.invalidateQueries({ queryKey: ["admin-audit"] })
+      ]);
+    } catch (caught) {
+      window.alert(caught instanceof Error ? caught.message : "Could not update user.");
+    }
+  };
+  const deleteUser = async (target: AdminUser) => {
+    if (!window.confirm(`Permanently remove ${target.email}? Their sessions will be revoked.`)) return;
+    try {
+      await apiRequest(`/api/admin/users/${target.id}`, { method: "DELETE" });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["admin-users"] }),
+        client.invalidateQueries({ queryKey: ["admin-overview"] }),
+        client.invalidateQueries({ queryKey: ["admin-audit"] })
+      ]);
+    } catch (caught) {
+      window.alert(caught instanceof Error ? caught.message : "Could not delete user.");
+    }
+  };
+
+  return (
+    <div className="modal-backdrop admin-backdrop">
+      <section className="admin-panel" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+        <header className="admin-heading">
+          <div><p className="eyebrow">DEVELOPER CONSOLE</p><h2 id="admin-title">Admin dashboard</h2></div>
+          <button className="icon-button" aria-label="Close admin dashboard" onClick={onClose}><X size={18} /></button>
+        </header>
+        {overview.isPending ? <p className="admin-loading">Loading dashboard…</p> : overview.error ? <p className="auth-error">{overview.error.message}</p> : (
+          <div className="admin-stats">
+            <div><strong>{overview.data.totalUsers}</strong><span>Users</span></div>
+            <div><strong>{overview.data.activeUsers}</strong><span>Active</span></div>
+            <div><strong>{overview.data.workspaceCount}</strong><span>Workspaces</span></div>
+            <div><strong>{overview.data.conversationCount}</strong><span>Conversations</span></div>
+            <div><strong>{overview.data.modelConfigured ? "Ready" : "Not configured"}</strong><span>Model provider</span></div>
+          </div>
+        )}
+        <label className="admin-search">Manage users<input placeholder="Search by email" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <div className="admin-table-wrap">
+          {users.isPending ? <p className="admin-loading">Loading users…</p> : users.error ? <p className="auth-error">{users.error.message}</p> : (
+            <table className="admin-table">
+              <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>{users.data.users.map((target) => (
+                <tr key={target.id}>
+                  <td>{target.email}</td>
+                  <td>{target.role.replace("_", " ")}</td>
+                  <td>{target.isActive ? "Active" : "Disabled"}</td>
+                  <td className="admin-actions">
+                    {user.role === "SUPER_ADMIN" && target.id !== user.id && (
+                      <select aria-label={`Set role for ${target.email}`} value={target.role === "SUPER_ADMIN" ? "ADMIN" : target.role} onChange={(event) => void updateUser(target, { role: event.target.value as "ADMIN" | "USER" })}>
+                        <option value="USER">User</option><option value="ADMIN">Admin</option>
+                      </select>
+                    )}
+                    {(user.role === "SUPER_ADMIN" || target.role === "USER") && <>
+                      <button type="button" onClick={() => void updateUser(target, { isActive: !target.isActive })} disabled={target.id === user.id}>{target.isActive ? "Disable" : "Enable"}</button>
+                      <button type="button" onClick={() => void deleteUser(target)} disabled={target.id === user.id}>Delete</button>
+                    </>}
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </div>
+        {user.role === "SUPER_ADMIN" && (
+          <details className="audit-section">
+            <summary>Recent audit events</summary>
+            {audit.isPending ? <p className="admin-loading">Loading audit events…</p> : audit.error ? <p className="auth-error">{audit.error.message}</p> : (
+              <ul>{audit.data.events.map((event) => <li key={event.id}><strong>{event.action}</strong><span>{new Date(event.createdAt).toLocaleString()}</span></li>)}</ul>
+            )}
+          </details>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export default function App() {
-  const chats = useChatStore((state) => state.chats);
-  const activeChatId = useChatStore((state) => state.activeChatId);
-  const addMessage = useChatStore((state) => state.addMessage);
-  const createChat = useChatStore((state) => state.createChat);
-  const setAssistantText = useChatStore((state) => state.setAssistantText);
-  const activeChat = chats.find((chat) => chat.id === activeChatId) ?? chats[0];
+  const queryClient = useQueryClient();
+  const auth = useQuery({
+    queryKey: ["auth"],
+    queryFn: () => apiRequest<{ user: User }>("/api/auth/me"),
+    retry: false
+  });
+  const user = auth.data?.user;
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState("");
+  const [activeChatId, setActiveChatId] = useState("");
+  const [pendingMessages, setPendingMessages] = useState<{ chatId: string; messages: Message[] } | null>(null);
   const [prompt, setPrompt] = useState("");
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -151,21 +291,71 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState("");
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const screenVideoRef = useRef<HTMLVideoElement>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechBaseRef = useRef("");
+  const workspacesQuery = useQuery({
+    queryKey: ["workspaces"],
+    queryFn: () => apiRequest<{ workspaces: Workspace[] }>("/api/workspaces"),
+    enabled: Boolean(user)
+  });
+  const workspaces = workspacesQuery.data?.workspaces ?? [];
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? workspaces[0];
+  const conversationsQuery = useQuery({
+    queryKey: ["conversations", activeWorkspace?.id],
+    queryFn: () => apiRequest<{ conversations: Chat[] }>(`/api/conversations?workspaceId=${encodeURIComponent(activeWorkspace!.id)}`),
+    enabled: Boolean(activeWorkspace)
+  });
+  const chats = conversationsQuery.data?.conversations ?? [];
+  const activeChat = chats.find((chat) => chat.id === activeChatId) ?? chats[0];
+  const conversationQuery = useQuery({
+    queryKey: ["conversation", activeChat?.id],
+    queryFn: () => apiRequest<{ conversation: { messages: Message[] } }>(`/api/conversations/${activeChat!.id}`),
+    enabled: Boolean(activeChat)
+  });
+  const messages = pendingMessages?.chatId === activeChat?.id
+    ? pendingMessages.messages
+    : conversationQuery.data?.conversation.messages ?? [];
   const health = useQuery({
     queryKey: ["api-health"],
     queryFn: async () => {
       const response = await fetch("/api/health");
       if (!response.ok) throw new Error("API unavailable");
-      return response.json() as Promise<{ status: string }>;
-      },
+      return response.json() as Promise<{ status: string; modelConfigured?: boolean }>;
+    },
     refetchInterval: 30_000
   });
+  const createChat = useCallback(async () => {
+    if (!activeWorkspace) {
+      setError("Create or select a workspace before starting a chat.");
+      return;
+    }
+    try {
+      const result = await apiRequest<{ conversation: Chat }>("/api/conversations", {
+        method: "POST",
+        body: JSON.stringify({ workspaceId: activeWorkspace.id })
+      });
+      setActiveChatId(result.conversation.id);
+      setPendingMessages(null);
+      await queryClient.invalidateQueries({ queryKey: ["conversations", activeWorkspace.id] });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not create a chat.");
+    }
+  }, [activeWorkspace, queryClient]);
+
+  useEffect(() => {
+    if (workspaces.length && !workspaces.some((workspace) => workspace.id === activeWorkspaceId)) setActiveWorkspaceId(workspaces[0].id);
+  }, [workspaces, activeWorkspaceId]);
+  useEffect(() => {
+    if (conversationsQuery.isFetching) return;
+    if (chats.length && (!activeChatId || !chats.some((chat) => chat.id === activeChatId))) setActiveChatId(chats[0].id);
+    if (!chats.length) setActiveChatId("");
+  }, [chats, activeChatId, conversationsQuery.isFetching]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
@@ -175,7 +365,7 @@ export default function App() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: streaming ? "smooth" : "instant" });
-  }, [activeChat.messages, streaming]);
+  }, [messages, streaming]);
 
   useEffect(() => {
     const video = screenVideoRef.current;
@@ -211,6 +401,75 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [createChat]);
 
+  const createWorkspace = async () => {
+    const name = window.prompt("Name your new workspace");
+    if (!name?.trim()) return;
+    try {
+      const result = await apiRequest<{ workspace: Workspace }>("/api/workspaces", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() })
+      });
+      setActiveWorkspaceId(result.workspace.id);
+      setActiveChatId("");
+      setAccountMenuOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not create workspace.");
+    }
+  };
+
+  const renameWorkspace = async () => {
+    if (!activeWorkspace) return;
+    const name = window.prompt("Rename workspace", activeWorkspace.name);
+    if (!name?.trim() || name.trim() === activeWorkspace.name) return;
+    try {
+      await apiRequest(`/api/workspaces/${activeWorkspace.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: name.trim() })
+      });
+      await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not rename workspace.");
+    }
+  };
+
+  const deleteWorkspace = async () => {
+    if (!activeWorkspace || !window.confirm(`Permanently delete "${activeWorkspace.name}" and all its chats? This cannot be undone.`)) return;
+    try {
+      await apiRequest(`/api/workspaces/${activeWorkspace.id}`, { method: "DELETE" });
+      setActiveChatId("");
+      setPendingMessages(null);
+      await queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      await queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not delete workspace.");
+    }
+  };
+
+  const deleteChat = async (chat: Chat) => {
+    if (!window.confirm(`Delete "${chat.title}"? This will remove its saved messages.`)) return;
+    try {
+      await apiRequest(`/api/conversations/${chat.id}`, { method: "DELETE" });
+      if (activeChatId === chat.id) setActiveChatId("");
+      await queryClient.invalidateQueries({ queryKey: ["conversations", activeWorkspace?.id] });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not delete chat.");
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST" });
+      setAccountMenuOpen(false);
+      setPendingMessages(null);
+      setActiveChatId("");
+      setActiveWorkspaceId("");
+      await queryClient.clear();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not sign out.");
+    }
+  };
+
   const send = async (text = prompt, reviewed = false) => {
     const content = text.trim();
     if (!content || streaming) return;
@@ -225,20 +484,31 @@ export default function App() {
     setError("");
     setPrompt("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
-    const userMessage: Message = { id: crypto.randomUUID(), role: "user", content };
-    const assistantId = crypto.randomUUID();
-    const history = [...activeChat.messages, userMessage];
-    addMessage(userMessage);
-    addMessage({ id: assistantId, role: "assistant", content: "" });
     const controller = new AbortController();
     abortRef.current = controller;
     setStreaming(true);
 
     try {
+      if (!activeWorkspace) throw new Error("Create or select a workspace before starting a chat.");
+      let chat = activeChat;
+      if (!chat) {
+        const result = await apiRequest<{ conversation: Chat }>("/api/conversations", {
+          method: "POST",
+          body: JSON.stringify({ workspaceId: activeWorkspace.id })
+        });
+        chat = result.conversation;
+        setActiveChatId(chat.id);
+        await queryClient.invalidateQueries({ queryKey: ["conversations", activeWorkspace.id] });
+      }
+      const userMessage: Message = { id: crypto.randomUUID(), role: "user", content };
+      const assistantId = crypto.randomUUID();
+      const nextMessages = [...(chat.id === activeChat?.id ? messages : []), userMessage, { id: assistantId, role: "assistant" as const, content: "" }];
+      setPendingMessages({ chatId: chat.id, messages: nextMessages });
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: history.map(({ role, content: message }) => ({ role, content: message })) }),
+        credentials: "same-origin",
+        body: JSON.stringify({ conversationId: chat.id, content }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -249,19 +519,32 @@ export default function App() {
       for await (const event of readEvents(response)) {
         if (event.event === "message.delta" && typeof event.data.content === "string") {
           output += event.data.content;
-          setAssistantText(assistantId, output);
+          setPendingMessages((current) => current?.chatId === chat!.id
+            ? { ...current, messages: current.messages.map((message) => message.id === assistantId ? { ...message, content: output } : message) }
+            : current);
         } else if (event.event === "error") {
           throw new Error(typeof event.data.message === "string" ? event.data.message : "The model stream failed.");
         }
       }
-      if (!output) setAssistantText(assistantId, "The model returned an empty response.");
+      if (!output) {
+        setPendingMessages((current) => current?.chatId === chat!.id
+          ? { ...current, messages: current.messages.map((message) => message.id === assistantId ? { ...message, content: "The model returned an empty response." } : message) }
+          : current);
+      }
+      setPendingMessages(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["conversation", chat.id] }),
+        queryClient.invalidateQueries({ queryKey: ["conversations", activeWorkspace.id] })
+      ]);
     } catch (caught) {
       if (caught instanceof DOMException && caught.name === "AbortError") {
+        setPendingMessages(null);
+        void queryClient.invalidateQueries({ queryKey: ["conversation", activeChat?.id] });
         return;
       }
       const message = caught instanceof Error ? caught.message : "Something went wrong while generating a response.";
       setError(message);
-      setAssistantText(assistantId, "I couldn't finish that response. Please check the model connection and try again.");
+      setPendingMessages(null);
     } finally {
       abortRef.current = null;
       setStreaming(false);
@@ -362,6 +645,9 @@ export default function App() {
   );
   const promptNeedsReview = needsActionReview(prompt);
 
+  if (auth.isPending) return <main className="auth-page"><p>Loading your workspace…</p></main>;
+  if (!user) return <AuthScreen onAuthenticated={() => void queryClient.invalidateQueries({ queryKey: ["auth"] })} />;
+
   return (
     <div className="app-shell">
       {sidebarOpen && (
@@ -381,24 +667,52 @@ export default function App() {
           <button className="side-action"><Image size={17} /> Images</button>
           <button className="side-action"><AudioLines size={17} /> Voice</button>
           <button className="side-action"><FileText size={17} /> Projects</button>
-          <div className="history-heading"><span>Your chats</span><MoreHorizontal size={17} /></div>
+          {(user.role === "ADMIN" || user.role === "SUPER_ADMIN") && (
+            <button className="side-action" onClick={() => setAdminOpen(true)}><ShieldCheck size={17} /> Admin dashboard</button>
+          )}
+          <div className="history-heading">
+            <span>Your chats</span>
+            <button className="icon-button" aria-label="Workspace options" onClick={() => setAccountMenuOpen((open) => !open)}><MoreHorizontal size={17} /></button>
+          </div>
           <nav className="chat-list" aria-label="Chat history">
             {visibleChats.map((chat) => (
-              <button
-                key={chat.id}
-                className={`chat-link ${chat.id === activeChatId ? "selected" : ""}`}
-                onClick={() => useChatStore.setState({ activeChatId: chat.id })}
-              >
-                <MessageSquare size={15} /><span>{chat.title}</span>
-              </button>
+              <div className={`chat-row ${chat.id === activeChat?.id ? "selected" : ""}`} key={chat.id}>
+                <button className="chat-link" onClick={() => setActiveChatId(chat.id)}>
+                  <MessageSquare size={15} /><span>{chat.title}</span>
+                </button>
+                <button className="chat-options" aria-label={`Delete ${chat.title}`} title="Delete chat" onClick={() => void deleteChat(chat)}>
+                  <MoreHorizontal size={15} />
+                </button>
+              </div>
             ))}
             {visibleChats.length === 0 && <p className="empty-search">No matching chats</p>}
           </nav>
-          <div className="account-card">
-            <div className="avatar">M</div>
-            <div className="account-copy"><strong>My workspace</strong><span>Personal</span></div>
+          <button className="account-card" onClick={() => setAccountMenuOpen((open) => !open)} aria-expanded={accountMenuOpen}>
+            <div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div>
+            <div className="account-copy"><strong>{user.email}</strong><span>{activeWorkspace?.name ?? "No workspace"}</span></div>
             <MoreHorizontal size={18} />
-          </div>
+          </button>
+          {accountMenuOpen && (
+            <div className="workspace-menu">
+              <strong>Workspaces</strong>
+              {workspaces.map((workspace) => (
+                <button key={workspace.id} className={workspace.id === activeWorkspace?.id ? "current" : ""} onClick={() => {
+                  setActiveWorkspaceId(workspace.id);
+                  setActiveChatId("");
+                  setPendingMessages(null);
+                  setAccountMenuOpen(false);
+                }}>{workspace.name}</button>
+              ))}
+              <button onClick={() => void createWorkspace()}>+ Create workspace</button>
+              {activeWorkspace?.role === "OWNER" && <>
+                <button onClick={() => void renameWorkspace()}>Rename workspace</button>
+                <button disabled={workspaces.length <= 1} onClick={() => void deleteWorkspace()}>Delete workspace</button>
+              </>}
+              <hr />
+              {(user.role === "ADMIN" || user.role === "SUPER_ADMIN") && <button onClick={() => { setAdminOpen(true); setAccountMenuOpen(false); }}>Admin dashboard</button>}
+              <button onClick={() => void signOut()}>Sign out</button>
+            </div>
+          )}
         </aside>
       )}
 
@@ -417,11 +731,11 @@ export default function App() {
               {darkMode ? <Sun size={18} /> : <Moon size={18} />}
             </button>
             <button className="share-button"><ArrowDown size={15} /> Share</button>
-            <button className="avatar small">M</button>
+            <button className="avatar small" aria-label="Open account menu" onClick={() => { setSidebarOpen(true); setAccountMenuOpen((open) => !open); }}>{user.email.slice(0, 1).toUpperCase()}</button>
           </div>
         </header>
 
-        <section className={`conversation ${activeChat.messages.length === 0 ? "empty-conversation" : ""}`} aria-label="Conversation">
+        <section className={`conversation ${messages.length === 0 ? "empty-conversation" : ""}`} aria-label="Conversation">
           {screenStream && (
             <section className="screen-preview" aria-label="Live screen view">
               <div className="screen-preview-heading">
@@ -432,7 +746,7 @@ export default function App() {
               <p>Your screen is previewed locally in this tab. FreeHand doesn't record or upload this video.</p>
             </section>
           )}
-          {activeChat.messages.length === 0 ? (
+          {messages.length === 0 ? (
             <div className="welcome">
               <div className="welcome-icon"><Sparkles size={25} /></div>
               <p className="eyebrow">YOUR AI WORKSPACE</p>
@@ -451,7 +765,7 @@ export default function App() {
             </div>
           ) : (
             <div className="message-list">
-              {activeChat.messages.map((message) => (
+              {messages.map((message) => (
                 <article className={`message ${message.role}`} key={message.id}>
                   {message.role === "assistant" && <div className="assistant-avatar"><Sparkles size={15} /></div>}
                   <div className="message-body">
@@ -539,13 +853,14 @@ export default function App() {
           <section className="search-modal" role="dialog" aria-modal="true" aria-label="Search chats">
             <div className="search-input-wrap"><Search size={18} /><input autoFocus placeholder="Search your chats" value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>ESC</kbd><button className="icon-button" aria-label="Close search" onClick={() => setSearchOpen(false)}><X size={17} /></button></div>
             <div className="search-results">
-              {visibleChats.map((chat) => <button key={chat.id} onClick={() => { useChatStore.setState({ activeChatId: chat.id }); setSearchOpen(false); }}><MessageSquare size={16} /><span>{chat.title}</span></button>)}
+              {visibleChats.map((chat) => <button key={chat.id} onClick={() => { setActiveChatId(chat.id); setSearchOpen(false); }}><MessageSquare size={16} /><span>{chat.title}</span></button>)}
               {visibleChats.length === 0 && <p>Search your conversation history by title.</p>}
             </div>
             <div className="search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to navigate</span><span><kbd>↵</kbd> to select</span></div>
           </section>
         </div>
       )}
+      {adminOpen && <AdminDashboard user={user} onClose={() => setAdminOpen(false)} />}
     </div>
   );
 }

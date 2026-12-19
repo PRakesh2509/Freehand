@@ -7,42 +7,92 @@ datasource db {
 }
 
 model User {
-  id            String         @id @default(cuid())
-  email         String         @unique
-  passwordHash  String
-  createdAt     DateTime       @default(now()) @map("created_at")
-  updatedAt     DateTime       @updatedAt @map("updated_at")
-  deletedAt     DateTime?      @map("deleted_at")
-  sessions      Session[]
-  conversations Conversation[]
+  id                   String               @id @default(cuid())
+  email                String               @unique
+  passwordHash         String               @map("password_hash")
+  role                 UserRole             @default(USER)
+  isActive             Boolean              @default(true) @map("is_active")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
+  deletedAt            DateTime?            @map("deleted_at")
+  sessions             Session[]
+  passwordResetTokens  PasswordResetToken[]
+  ownedWorkspaces      Workspace[]          @relation("WorkspaceOwner")
+  workspaceMemberships WorkspaceMember[]
+  conversations        Conversation[]
+  auditEvents          AuditLog[]           @relation("AuditActor")
+  auditTargets         AuditLog[]           @relation("AuditTarget")
 
   @@map("users")
 }
 
 model Session {
-  id               String   @id @default(cuid())
-  userId           String   @map("user_id")
-  refreshTokenHash String   @unique @map("refresh_token_hash")
-  expiresAt        DateTime @map("expires_at")
+  id               String    @id @default(cuid())
+  userId           String    @map("user_id")
+  refreshTokenHash String    @unique @map("refresh_token_hash")
+  expiresAt        DateTime  @map("expires_at")
   revokedAt        DateTime? @map("revoked_at")
-  createdAt        DateTime @default(now()) @map("created_at")
-  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt        DateTime  @default(now()) @map("created_at")
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt])
   @@map("sessions")
 }
 
-model Conversation {
+model PasswordResetToken {
   id        String    @id @default(cuid())
   userId    String    @map("user_id")
-  title     String    @default("New chat")
-  model     String?
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
   createdAt DateTime  @default(now()) @map("created_at")
-  updatedAt DateTime  @updatedAt @map("updated_at")
-  deletedAt DateTime? @map("deleted_at")
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  messages  Message[]
 
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}
+
+model Workspace {
+  id            String            @id @default(cuid())
+  name          String
+  ownerId       String            @map("owner_id")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
+  owner         User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members       WorkspaceMember[]
+  conversations Conversation[]
+
+  @@index([ownerId, updatedAt])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  workspaceId String        @map("workspace_id")
+  userId      String        @map("user_id")
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now()) @map("created_at")
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId, createdAt])
+  @@map("workspace_members")
+}
+
+model Conversation {
+  id          String    @id @default(cuid())
+  userId      String    @map("user_id")
+  workspaceId String    @map("workspace_id")
+  title       String    @default("New chat")
+  model       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages    Message[]
+
+  @@index([workspaceId, updatedAt])
   @@index([userId, updatedAt])
   @@map("conversations")
 }
@@ -56,9 +106,9 @@ model Message {
   model          String?
   status         String       @default("complete")
   createdAt      DateTime     @default(now()) @map("created_at")
-  conversation  Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  parent        Message?     @relation("MessageTree", fields: [parentId], references: [id], onDelete: SetNull)
-  children      Message[]    @relation("MessageTree")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  parent         Message?     @relation("MessageTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children       Message[]    @relation("MessageTree")
 
   @@index([conversationId, createdAt])
   @@index([parentId])
@@ -68,4 +118,32 @@ model Message {
 enum MessageRole {
   user
   assistant
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  USER
+}
+
+enum WorkspaceRole {
+  OWNER
+  MEMBER
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorUserId  String?  @map("actor_user_id")
+  targetUserId String?  @map("target_user_id")
+  action       String
+  metadata     Json?
+  ipAddress    String?  @map("ip_address")
+  createdAt    DateTime @default(now()) @map("created_at")
+  actor        User?    @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  target       User?    @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@map("audit_logs")
 }
