@@ -1,16 +1,16 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+export const config = { runtime: "edge" };
 
-type VercelRequest = IncomingMessage & { method?: string };
-type VercelResponse = ServerResponse;
-
-export default function handler(request: VercelRequest, response: VercelResponse): void {
+export default function handler(request: Request): Response {
   if (request.method !== "GET") {
-    response.setHeader("allow", "GET");
-    response.statusCode = 405;
-    response.end();
-    return;
+    return Response.json(
+      { error: { code: "METHOD_NOT_ALLOWED", message: "Use GET for the health check." } },
+      { status: 405, headers: { allow: "GET" } }
+    );
   }
 
-  response.setHeader("content-type", "application/json; charset=utf-8");
-  response.end(JSON.stringify({ status: "ok" }));
+  return Response.json({
+    status: "ok",
+    modelConfigured: Boolean(process.env.LLM_BASE_URL),
+    model: process.env.LLM_MODEL || "llama3.1"
+  });
 }
