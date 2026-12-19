@@ -43,6 +43,18 @@ npm run db:migrate --workspace @freehand/api
 
 To use another OpenAI-compatible endpoint, set `LLM_BASE_URL`, `LLM_MODEL`, and (if required) `LLM_API_KEY` in `.env`. Never commit `.env` or put provider credentials in frontend variables.
 
+## Deploy on Vercel
+
+1. In Vercel, import `PRakesh2509/Freehand` from GitHub and leave the project root directory set to the repository root.
+2. Keep the build settings from `vercel.json`; it builds the Vite app and deploys the `/api/health` and `/api/chat` serverless functions.
+3. Add these environment variables in the Vercel project settings for each environment you deploy:
+   - `LLM_BASE_URL`: a publicly reachable OpenAI-compatible API base URL, such as `https://provider.example/v1` (do not include `/chat/completions`).
+   - `LLM_MODEL`: the model name accepted by that endpoint.
+   - `LLM_API_KEY`: the provider key, if required. Store it only as a Vercel environment variable, never as a `VITE_` variable.
+4. Deploy, then check `https://<your-deployment-domain>/api/health`.
+
+The local Ollama URL in `.env.example` is not reachable from Vercel. Use a hosted model endpoint or expose a secured, publicly reachable endpoint. Chat history remains in browser memory and is not persisted.
+
 ## Quality checks
 
 ```powershell
