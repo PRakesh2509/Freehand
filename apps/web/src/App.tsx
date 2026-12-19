@@ -291,6 +291,8 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [speakingMessageId, setSpeakingMessageId] = useState("");
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const autoSpeakRef = useRef(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -318,7 +320,7 @@ export default function App() {
     queryFn: () => apiRequest<{ conversation: { messages: Message[] } }>(`/api/conversations/${activeChat!.id}`),
     enabled: Boolean(activeChat)
   });
-  const messages = pendingMessages?.chatId === activeChat?.id
+  const messages = pendingMessages && pendingMessages.chatId === activeChat?.id
     ? pendingMessages.messages
     : conversationQuery.data?.conversation.messages ?? [];
   const health = useQuery({
@@ -473,6 +475,7 @@ export default function App() {
   const send = async (text = prompt, reviewed = false) => {
     const content = text.trim();
     if (!content || streaming) return;
+    window.speechSynthesis?.cancel(); setSpeakingMessageId("");
     if (!reviewed && needsActionReview(content)) {
       speechRecognitionRef.current?.stop();
       setListening(false);
@@ -526,6 +529,7 @@ export default function App() {
           throw new Error(typeof event.data.message === "string" ? event.data.message : "The model stream failed.");
         }
       }
+      if (output.trim() && autoSpeakRef.current && !controller.signal.aborted && window.speechSynthesis) { window.speechSynthesis.cancel(); window.speechSynthesis.speak(new SpeechSynthesisUtterance(output)); }
       if (!output) {
         setPendingMessages((current) => current?.chatId === chat!.id
           ? { ...current, messages: current.messages.map((message) => message.id === assistantId ? { ...message, content: "The model returned an empty response." } : message) }
@@ -588,6 +592,7 @@ export default function App() {
       setError("Voice input isn't supported in this browser. You can still type your message.");
       return;
     }
+    window.speechSynthesis?.cancel(); setSpeakingMessageId("");
     const recognition = new Recognition();
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -720,7 +725,7 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-left">
             {!sidebarOpen && <button className="icon-button" aria-label="Open sidebar" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>}
-            <button className="model-select"             aria-label="Selected model">
+            <button className="model-select" aria-label="Selected model">
               FreeHand <span className="model-muted">· Auto</span><ChevronDown size={15} />
             </button>
           </div>
@@ -818,6 +823,7 @@ export default function App() {
               </div>
               <div className="composer-right">
                 <span className="char-count">{prompt.length > 0 ? `${prompt.length}/20000` : ""}</span>
+                <button type="button" className={`tool-button ${autoSpeak ? "selected" : ""}`} aria-pressed={autoSpeak} onClick={() => { if (!window.speechSynthesis) { setError("Voice replies are not supported in this browser."); return; } const next = !autoSpeakRef.current; autoSpeakRef.current = next; setAutoSpeak(next); if (!next) { window.speechSynthesis.cancel(); setSpeakingMessageId(""); } }}>Voice replies {autoSpeak ? "on" : "off"}</button>
                 <button type="button" className={`voice-button ${listening ? "listening" : ""}`} aria-label={listening ? "Stop voice input" : "Start voice input"} aria-pressed={listening} onClick={toggleListening} disabled={streaming}>
                   {listening ? <AudioLines size={17} /> : <Mic size={17} />}
                 </button>
