@@ -1,6 +1,7 @@
-import { chatRequestSchema } from "../apps/api/src/chat-schema.ts";
-
 export const config = { runtime: "edge" };
+
+type ChatMessage = { role: "user" | "assistant"; content: string };
+type ChatRequest = { messages: ChatMessage[] };
 
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== "POST") {
@@ -14,8 +15,7 @@ export default async function handler(request: Request): Promise<Response> {
     return errorResponse(400, "INVALID_CHAT_REQUEST", "The request body must be valid JSON.");
   }
 
-  const parsed = chatRequestSchema.safeParse(body);
-  if (!parsed.success) {
+  if (!isChatRequest(body)) {
     return errorResponse(400, "INVALID_CHAT_REQUEST", "Provide between 1 and 100 non-empty chat messages.");
   }
 
@@ -56,7 +56,7 @@ export default async function handler(request: Request): Promise<Response> {
       headers,
       body: JSON.stringify({
         model,
-        messages: parsed.data.messages,
+        messages: body.messages,
         stream: true
       }),
       signal: abortController.signal
@@ -141,6 +141,25 @@ export default async function handler(request: Request): Promise<Response> {
       "x-accel-buffering": "no"
     }
   });
+}
+
+function isChatRequest(value: unknown): value is ChatRequest {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return false;
+  return value.messages.length >= 1
+    && value.messages.length <= 100
+    && value.messages.every(isChatMessage);
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  return isRecord(value)
+    && (value.role === "user" || value.role === "assistant")
+    && typeof value.content === "string"
+    && value.content.length >= 1
+    && value.content.length <= 20_000;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 function errorResponse(

@@ -37,6 +37,17 @@ test("chat endpoint reports missing model configuration as a useful error", asyn
   assert.equal((await response.json()).error.code, "MODEL_NOT_CONFIGURED");
 });
 
+test("chat endpoint rejects invalid message payloads", async () => {
+  const request = new Request("https://freehand.example/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ messages: [{ role: "system", content: "Not allowed" }] })
+  });
+  const response = await chatHandler(request);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, "INVALID_CHAT_REQUEST");
+});
+
 test("chat endpoint streams parsed provider deltas in the app's event format", async () => {
   process.env.LLM_BASE_URL = "https://model.example/v1";
   process.env.LLM_MODEL = "test-model";
