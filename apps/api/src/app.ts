@@ -510,7 +510,7 @@ export function createApp() {
     reply.raw.on("close", abortOnDisconnect);
     let upstream: Response;
     try {
-      upstream = await fetchModelWithRetry(endpoint, history, abortController.signal, request.log);
+      upstream = await fetchModelWithRetry(endpoint, history, abortController.signal, request.log, request.headers["x-vercel-oidc-token"]);
     } catch (error) {
       reply.raw.off("close", abortOnDisconnect);
       if (abortController.signal.aborted) return reply;
@@ -750,14 +750,16 @@ function smtpConfig() {
   return { host, port, secure: port === 465, auth: { user, pass } };
 }
 
+export const resolveModelAuthorization = (endpoint: URL, apiKey: string | undefined, oidcToken: string | string[] | undefined, useOidc: boolean, onVercel: boolean): string | undefined => apiKey ? "Bearer " + apiKey : useOidc && onVercel && endpoint.origin === "https://ai-gateway.vercel.sh" && typeof oidcToken === "string" && oidcToken ? "Bearer " + oidcToken : undefined;
 async function fetchModelWithRetry(
   endpoint: URL,
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   signal: AbortSignal,
-  logger: FastifyRequest["log"]
+  logger: FastifyRequest["log"],
+  oidcToken: string | string[] | undefined
 ): Promise<Response> {
   const headers: Record<string, string> = { "content-type": "application/json", accept: "text/event-stream" };
-  if (config.modelApiKey) headers.authorization = `Bearer ${config.modelApiKey}`;
+  const authorization = resolveModelAuthorization(endpoint, config.modelApiKey, oidcToken, process.env.LLM_USE_VERCEL_OIDC === "true", process.env.VERCEL === "1"); if (authorization) headers.authorization = authorization;
   const timeout = AbortSignal.timeout(240_000);
   const combinedSignal = AbortSignal.any([signal, timeout]);
   let lastError: unknown;

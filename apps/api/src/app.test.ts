@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { createApp } from "./app.js";
+import { createApp, resolveModelAuthorization } from "./app.js";
 
 const app = createApp();
 after(async () => app.close());
@@ -65,3 +65,14 @@ async function withNoDatabase<T>(callback: () => Promise<T>): Promise<T> {
     else process.env.DATABASE_URL = previous;
   }
 }
+const gateway = new URL("https://ai-gateway.vercel.sh/v1/chat/completions");
+const other = new URL("https://example.com/v1/chat/completions");
+test("OIDC authorization is opt-in and confined to Vercel AI Gateway", () => {
+  assert.equal(resolveModelAuthorization(gateway, undefined, "token", true, true), "Bearer token");
+  assert.equal(resolveModelAuthorization(other, undefined, "token", true, true), undefined);
+  assert.equal(resolveModelAuthorization(gateway, undefined, "token", false, true), undefined);
+  assert.equal(resolveModelAuthorization(gateway, undefined, "token", true, false), undefined);
+  assert.equal(resolveModelAuthorization(gateway, undefined, ["token"], true, true), undefined);
+  assert.equal(resolveModelAuthorization(gateway, undefined, "", true, true), undefined);
+  assert.equal(resolveModelAuthorization(gateway, "key", "token", true, true), "Bearer key");
+});
