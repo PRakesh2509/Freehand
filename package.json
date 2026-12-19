@@ -1,0 +1,27 @@
+{
+  "name": "freehand",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm run dev --workspace @freehand/api",
+    "dev:web": "npm run dev --workspace @freehand/web",
+    "build": "npm run build --workspace @freehand/api && npm run build --workspace @freehand/web",
+    "typecheck": "npm run typecheck --workspace @freehand/api && npm run typecheck --workspace @freehand/web",
+    "test": "npm run test --workspace @freehand/api && npm run test --workspace @freehand/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  },
+  "overrides": {
+    "effect": "^3.22.6"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
